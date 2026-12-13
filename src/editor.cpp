@@ -407,6 +407,7 @@ Editor::Editor()
 	time = new QLabel;
 	length = new QDoubleSpinBox;
 	length->setRange(0.1, 600);
+	length->setValue(keys.length);
 	length->setSuffix(" s");
 	length->setPrefix(T("Editor.Length") + " ");
 	loop = new QCheckBox(T("Editor.Loop"));

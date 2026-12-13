@@ -189,7 +189,7 @@ public:
 	void tick(float seconds)
 	{
 		std::shared_ptr<const Spec> sp;
-		bool animate;
+		bool animate, finished = false;
 		double t, outro;
 		{
 			std::lock_guard lock(mutex);
@@ -209,8 +209,7 @@ public:
 					} else {
 						time = dur;
 						playing = false;
-						ended = true;
-						obs_source_media_ended(source);
+						ended = finished = true;
 					}
 				}
 			}
@@ -219,6 +218,7 @@ public:
 					outro_at = tl.intro_end() + tl.hold;
 				if (time >= outro_at + (tl.outro.on() ? tl.outro.duration : 0)) {
 					playing = false; // final (outro) frame stays up; nothing left to rasterize
+					ended = finished = true; // Play in the media controls replays from the intro
 					dirty = true;
 					if (tl.hide_after)
 						hide_scene_items();
@@ -231,6 +231,8 @@ public:
 				check_file_changed(source, sp->path, mtime);
 			}
 		}
+		if (finished) // signal outside the lock: handlers may query the source
+			obs_source_media_ended(source);
 		// Rasterize at the largest scale this source was drawn at last frame.
 		bool rendered = frame_scale > 0;
 		float scale = scale_to_render && rendered ? std::clamp(frame_scale, 0.1f, 8.f) : 1.f;
@@ -332,13 +334,13 @@ public:
 	}
 
 	// Intro: rewind the timeline and clear any pending outro.
-	void restart()
+	void restart(bool play = true)
 	{
 		{
 			std::lock_guard lock(mutex);
 			outro_at = svg::never;
 		}
-		set_playback(true, 0);
+		set_playback(play, 0);
 	}
 
 	// Show/activate hook: restarts (plays the intro) when it matches the "Restart on" setting.
@@ -403,6 +405,29 @@ public:
 		if (t >= 0)
 			time = t;
 		dirty = true;
+	}
+
+	// Open-ended timelines (presets, looping tracks) report their scheduled end, never less than the
+	// current time, so the media controls never count down past zero.
+	double media_duration()
+	{
+		std::lock_guard lock(mutex);
+		{
+			std::lock_guard l(info->mutex);
+			if (info->duration >= 0)
+				return info->duration;
+		}
+		const svg::Timeline &tl = spec->opts.timeline;
+		const svg::Keyframes &k = spec->opts.keys;
+		double end = tl.intro_end();
+		if (tl.loop.on() && tl.loop_count > 0)
+			end = std::max(end, end + tl.loop.delay + tl.loop.duration * tl.loop_count);
+		if (k.active() && !k.loop)
+			end = std::max(end, k.length);
+		double out = outro_at != svg::never ? outro_at : tl.hold > 0 ? tl.intro_end() + tl.hold : svg::never;
+		if (tl.outro.on() && out != svg::never)
+			end = out + tl.outro.duration;
+		return std::max(end, time);
 	}
 
 	obs_properties_t *properties();
@@ -944,14 +969,18 @@ template<Kind K> static void register_kind(const char *id, const char *name_key,
 		static_cast<SvgSource *>(v)->trigger(1);
 	};
 	if (K == SvgFile) {
-		info.media_play_pause = [](void *d, bool pause) {
-			static_cast<SvgSource *>(d)->set_playback(!pause);
+		info.media_play_pause = [](void *v, bool pause) {
+			auto *d = static_cast<SvgSource *>(v);
+			if (!pause && d->state() == OBS_MEDIA_STATE_ENDED)
+				d->restart();
+			else
+				d->set_playback(!pause);
 		};
 		info.media_restart = [](void *d) {
 			static_cast<SvgSource *>(d)->restart();
 		};
 		info.media_stop = [](void *d) {
-			static_cast<SvgSource *>(d)->set_playback(false, 0);
+			static_cast<SvgSource *>(d)->restart(false);
 		};
 		info.media_get_state = [](void *d) {
 			return static_cast<SvgSource *>(d)->state();
@@ -971,9 +1000,7 @@ template<Kind K> static void register_kind(const char *id, const char *name_key,
 			d->set_playback(playing, ms / 1000.0);
 		};
 		info.media_get_duration = [](void *v) {
-			auto *d = static_cast<SvgSource *>(v);
-			std::lock_guard lock(d->info->mutex);
-			return int64_t(std::max(0.0, d->info->duration) * 1000);
+			return int64_t(static_cast<SvgSource *>(v)->media_duration() * 1000);
 		};
 	}
 	obs_register_source(&info);
