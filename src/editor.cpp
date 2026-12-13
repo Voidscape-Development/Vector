@@ -709,11 +709,8 @@ std::string Editor::value_at(const std::string &target, const std::string &p, do
 	if (p == "scale")
 		return "1";
 	std::string v;
-	if (model)
-		for (auto &el : model->document()->querySelectorAll(target)) {
-			v = el.getAttribute(p);
-			break;
-		}
+	if (auto els = model ? model->document()->querySelectorAll(target) : lunasvg::ElementList(); !els.empty())
+		v = els.front().getAttribute(p);
 	RGBA c;
 	if (p == "opacity")
 		return v.empty() ? "1" : v;
