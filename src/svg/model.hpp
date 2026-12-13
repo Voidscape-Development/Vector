@@ -2,6 +2,7 @@
 
 #include "common.hpp"
 #include "svg/animation.hpp"
+#include "svg/presets.hpp"
 
 #include <map>
 
@@ -14,6 +15,8 @@ struct Options {
 	float fill_opacity = 1, stroke_opacity = 1;
 	bool fit_content = false; // crop viewBox to the drawn content (text)
 	float padding = 0;
+	Timeline timeline;       // intro / loop / outro presets
+	double outro_at = never; // document time the outro starts
 };
 
 // Post-raster paint applied to the whole image (keeps alpha, replaces color).
@@ -35,12 +38,14 @@ public:
 	float width = 0, height = 0;
 	std::vector<uint32_t> colors; // distinct original colors, document order
 	bool animated() const { return anim.animated(); }
-	double duration() const { return anim.duration(); }
+	// Preset timelines are open-ended (the outro is triggered at runtime), so report no fixed length.
+	double duration() const { return timed ? -1 : anim.duration(); }
+	void set_outro(double at) { anim.retime("vec-out", at); }
 
 private:
 	std::unique_ptr<lunasvg::Document> doc;
 	Animator anim;
-	bool has_text = false;
+	bool has_text = false, timed = false;
 };
 
 } // namespace vector::svg

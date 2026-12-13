@@ -116,6 +116,7 @@ target_sources(
     src/image-source.cpp
     src/svg/animation.cpp
     src/svg/model.cpp
+    src/svg/presets.cpp
     src/svg-sources.cpp
 )
 

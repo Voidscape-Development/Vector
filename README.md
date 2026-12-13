@@ -22,6 +22,21 @@ All three SVG-based sources support:
 - **Color remap**: every distinct color in the document is listed under *Color remap* and can be changed on its own. This also applies to colors inside gradients, stylesheets and animation values.
 - **currentColor** override, separate **fill** and **stroke opacity**, and overall **opacity**.
 
+### Animation presets (SVG, Text and Shape)
+Each source has **Intro**, **Emphasis (loop)** and **Outro** groups, so you can animate it without writing CSS:
+- **Intro / Outro**: fade, zoom, pop, slide (left/right/up/down), drop, spin, flip, and draw strokes. Each has its own duration, delay and easing (including back/overshoot and expo). The outro plays the chosen effect in reverse, with the easing mirrored so it reads the same way.
+- **Emphasis**: spin, pulse, heartbeat, breathe, blink, bounce, float, shake, swing, wobble and color cycle.
+  - Settings: repeat count, alternate direction and intensity.
+  - **Target**: the whole image, or a CSS selector (`#logo`, `.star`, `path`) to animate only part of an SVG. Each matched element moves around its own center.
+- **When it plays**:
+  - The intro runs when the source is active in program or shown in any view (configurable), and also from the *Play intro* button or hotkey.
+  - The outro runs from the *Play outro* button or hotkey, or by itself after an **auto-outro hold** time.
+  - **Hide scene item after outro** turns the source off once the outro ends. This gives a full alert flow: show, intro, hold, outro, hidden.
+- **Canvas margin** (default 10%) adds room so effects that grow or move aren't clipped.
+- **Limitation**: clicking the eye icon hides the item instantly, so an outro can't play on a manual hide. Use *Play outro* (button or hotkey) together with *Hide scene item after outro*.
+
+Presets compile to CSS keyframes on the same engine described below, and work alongside animations already in the file.
+
 ### SVG animation support
 - **SMIL**:
   - Elements: `<animate>`, `<set>`, `<animateTransform>`, `<animateMotion>` (with `path`, `<mpath>`, `keyPoints` and `rotate="auto"`), and `<animateColor>`.

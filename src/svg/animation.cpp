@@ -784,6 +784,7 @@ struct CssAnim {
 	const std::vector<Keyframe> *frames;
 	std::string target;
 	double ox = 0, oy = 0; // transform origin
+	double base_delay = 0; // delay as authored, before retime()
 };
 
 struct Channel {
@@ -1225,6 +1226,7 @@ void Animator::bind(lunasvg::Document &doc)
 			if (kf == s->sheet.keyframes.end() || el.isNull())
 				continue;
 			CssAnim a{spec, &kf->second, id};
+			a.base_delay = spec.delay;
 			// transform-origin relative to fill-box (element bbox) or view-box.
 			bool fill_box = p.contains("transform-box") && p["transform-box"] != "view-box";
 			auto bb = el.getBoundingBox();
@@ -1258,9 +1260,13 @@ void Animator::bind(lunasvg::Document &doc)
 			for (auto &f : *a.frames)
 				for (auto &kv : f.props)
 					names.insert(kv.first);
-			for (auto &name : names)
+			for (auto &name : names) {
+				// Never paint where the document has no paint (e.g. color cycles over fill="none").
+				if ((name == "fill" || name == "stroke") && el.getAttribute(name) == "none")
+					continue;
 				if (auto *c = channel(id, name))
 					c->css.push_back(idx);
+			}
 		}
 	}
 	for (int i = 0; i < (int)s->smil.size(); i++)
@@ -1340,6 +1346,23 @@ void Animator::apply(double t)
 			c.last = out;
 		}
 	}
+}
+
+void Animator::add_css(const std::string &css)
+{
+	parse_stylesheet(css, s->sheet);
+}
+
+void Animator::retime(std::string_view prefix, double start)
+{
+	for (auto &c : s->css)
+		if (c.spec.name.starts_with(prefix))
+			c.spec.delay = c.base_delay + start;
+}
+
+double path_length(const std::string &d)
+{
+	return flatten_path(d).total();
 }
 
 bool Animator::animated() const

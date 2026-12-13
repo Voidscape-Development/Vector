@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace vector::svg {
 
@@ -19,6 +20,10 @@ public:
 	void collect(pugi::xml_node root);
 	// Resolves targets/selectors against the parsed document and captures base values.
 	void bind(lunasvg::Document &doc);
+	// Adds a stylesheet (keyframes + animation rules) after collect(), before bind().
+	void add_css(const std::string &css);
+	// Moves every CSS animation whose name starts with prefix to begin at start (+ its own delay).
+	void retime(std::string_view prefix, double start);
 	// Applies animated values for document time t (seconds).
 	void apply(double t);
 	bool animated() const;
@@ -29,5 +34,7 @@ private:
 	struct State;
 	std::unique_ptr<State> s;
 };
+
+double path_length(const std::string &d);
 
 } // namespace vector::svg

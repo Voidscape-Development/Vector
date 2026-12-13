@@ -120,7 +120,54 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 		root.append_attribute("color") = opts.current_color.c_str();
 	}
 
+	// Presets animate two wrapper groups: the outer one for intro/outro, the inner one for the loop.
+	const Timeline &tl = opts.timeline;
+	model->timed = tl.active();
+	if (model->timed) {
+		std::vector<pugi::xml_node> content;
+		for (auto c : root.children())
+			if (c.type() == pugi::node_element && strcmp(c.name(), "style") && strcmp(c.name(), "defs"))
+				content.push_back(c);
+		auto fx = root.append_child("g");
+		fx.append_attribute("id") = fx_id;
+		auto inner = fx.append_child("g");
+		inner.append_attribute("id") = root_id;
+		for (auto c : content)
+			inner.append_move(c);
+	}
 	model->anim.collect(root);
+
+	// "Draw" presets reveal strokes with a dash the length of each shape (lunasvg has no pathLength).
+	std::vector<std::pair<std::string, double>> strokes;
+	if (tl.draws())
+		for (auto n : root.find_child_by_attribute("g", "id", fx_id).select_nodes(".//*")) {
+			pugi::xml_node e = n.node();
+			std::string_view t = e.name();
+			auto f = [&](const char *k) {
+				return e.attribute(k).as_double();
+			};
+			double len = 0, pi = std::numbers::pi;
+			if (t == "path")
+				len = path_length(e.attribute("d").value());
+			else if (t == "rect")
+				len = 2 * (f("width") + f("height"));
+			else if (t == "circle")
+				len = 2 * pi * f("r");
+			else if (t == "ellipse")
+				len = pi * (3 * (f("rx") + f("ry")) -
+					    std::sqrt((3 * f("rx") + f("ry")) * (f("rx") + 3 * f("ry"))));
+			else if (t == "line")
+				len = std::hypot(f("x2") - f("x1"), f("y2") - f("y1"));
+			else if (t == "polyline" || t == "polygon")
+				len = path_length(std::string("M") + e.attribute("points").value() +
+						  (t == "polygon" ? "Z" : ""));
+			if (len <= 0 || e.attribute("stroke-dasharray"))
+				continue;
+			len = std::ceil(len) + 1;
+			e.append_attribute("stroke-dasharray") =
+				(std::to_string(len) + " " + std::to_string(len)).c_str();
+			strokes.emplace_back(e.attribute("id").value(), len);
+		}
 	model->has_text = root.find_node([](pugi::xml_node n) { return !strcmp(n.name(), "text"); });
 
 	std::ostringstream out;
@@ -143,7 +190,30 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 		root_el.setAttribute("width", std::to_string(std::max(1.f, box.w + 2 * p)));
 		root_el.setAttribute("height", std::to_string(std::max(1.f, box.h + 2 * p)));
 	}
+	if (model->timed) {
+		auto root_el = model->doc->documentElement();
+		std::string box = root_el.getAttribute("viewBox");
+		std::replace(box.begin(), box.end(), ',', ' ');
+		std::istringstream vb(box);
+		double x = 0, y = 0, w = model->doc->width(), h = model->doc->height();
+		if (!(vb >> x >> y >> w >> h)) {
+			x = y = 0;
+			w = model->doc->width();
+			h = model->doc->height();
+		}
+		model->anim.add_css(timeline_css(tl, w, h, strokes));
+		if (tl.margin > 0) { // grow the canvas so scaling/moving presets are not clipped
+			double mx = w * tl.margin, my = h * tl.margin, sx = model->doc->width() / w,
+			       sy = model->doc->height() / h;
+			root_el.setAttribute("viewBox", std::to_string(x - mx) + " " + std::to_string(y - my) + " " +
+								std::to_string(w + 2 * mx) + " " +
+								std::to_string(h + 2 * my));
+			root_el.setAttribute("width", std::to_string((w + 2 * mx) * sx));
+			root_el.setAttribute("height", std::to_string((h + 2 * my) * sy));
+		}
+	}
 	model->anim.bind(*model->doc);
+	model->set_outro(opts.outro_at);
 	model->width = model->doc->width();
 	model->height = model->doc->height();
 	if (model->width <= 0 || model->height <= 0) {

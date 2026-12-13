@@ -57,6 +57,7 @@ struct Info {
 struct Worker {
 	std::unique_ptr<svg::Model> model;
 	uint64_t version = 0;
+	double outro = svg::never; // outro start applied to the model
 };
 
 static std::string key(const std::string &prefix, const char *name)
@@ -112,6 +113,8 @@ static std::string num(double v)
 	return buf;
 }
 
+static svg::Timeline read_timeline(obs_data_t *s);
+
 /* ---------------------------------------------------------------- source -- */
 
 class SvgSource {
@@ -121,8 +124,6 @@ public:
 		  kind(k),
 		  weak(obs_source_get_weak_source(src), obs_weak_source_release)
 	{
-		if (kind != SvgFile)
-			return;
 		auto hotkey = [&](const char *name, const char *text, auto fn) {
 			obs_hotkey_register_source(
 				src, name, obs_module_text(text),
@@ -132,6 +133,10 @@ public:
 				},
 				this);
 		};
+		hotkey("Vector.PlayIntro", "PlayIntro", [](SvgSource *s) { s->restart(); });
+		hotkey("Vector.PlayOutro", "PlayOutro", [](SvgSource *s) { s->play_outro(); });
+		if (kind != SvgFile)
+			return;
 		hotkey("Vector.PlayPause", "PlayPause", [](SvgSource *s) {
 			obs_source_media_play_pause(s->source, s->state() == OBS_MEDIA_STATE_PLAYING);
 		});
@@ -168,12 +173,13 @@ public:
 		} else {
 			build_shape(s, *sp);
 		}
+		o.timeline = read_timeline(s);
 		{
 			std::lock_guard lock(mutex);
 			spec = sp;
 			version++;
 			loop = obs_data_get_bool(s, "loop");
-			restart_on_activate = obs_data_get_bool(s, "restart_on_activate");
+			restart_on = (int)obs_data_get_int(s, "restart_on");
 			scale_to_render = obs_data_get_bool(s, "scale_to_render");
 			fps = std::max(1.0, (double)obs_data_get_int(s, "fps"));
 			speed = obs_data_get_double(s, "speed") / 100;
@@ -186,7 +192,7 @@ public:
 	{
 		std::shared_ptr<const Spec> sp;
 		bool animate;
-		double t;
+		double t, outro;
 		{
 			std::lock_guard lock(mutex);
 			sp = spec;
@@ -196,9 +202,10 @@ public:
 				animate = info->animated;
 				dur = info->duration;
 			}
+			const svg::Timeline &tl = sp->opts.timeline;
 			if (animate && playing) {
 				time += seconds * speed;
-				if (dur > 0 && time >= dur) {
+				if (dur > 0 && time >= dur && !tl.active()) {
 					if (loop) {
 						time = std::fmod(time, dur);
 					} else {
@@ -209,7 +216,18 @@ public:
 					}
 				}
 			}
+			if (tl.active() && playing) {
+				if (outro_at == svg::never && tl.hold > 0 && time >= tl.intro_end() + tl.hold)
+					outro_at = tl.intro_end() + tl.hold;
+				if (time >= outro_at + (tl.outro.on() ? tl.outro.duration : 0)) {
+					playing = false; // final (outro) frame stays up; nothing left to rasterize
+					dirty = true;
+					if (tl.hide_after)
+						hide_scene_items();
+				}
+			}
 			t = time;
+			outro = outro_at;
 			if ((check_timer += seconds) >= 1.f) {
 				check_timer = 0;
 				check_file_changed(source, sp->path, mtime);
@@ -227,10 +245,10 @@ public:
 			scale = requested_scale;
 		since += seconds;
 		if (dirty.exchange(false) || (animate && rendered && playing && since >= 1.0 / fps))
-			request(sp, t, scale);
+			request(sp, t, outro, scale);
 	}
 
-	void request(std::shared_ptr<const Spec> sp, double t, float scale)
+	void request(std::shared_ptr<const Spec> sp, double t, double outro, float scale)
 	{
 		requested_scale = scale;
 		since = 0;
@@ -239,8 +257,9 @@ public:
 			std::lock_guard lock(mutex);
 			ver = version;
 		}
-		serial->post([sp, t, scale, ver, w = worker, info = info, tex = tex, weak = weak] {
+		serial->post([sp, t, outro, scale, ver, w = worker, info = info, tex = tex, weak = weak] {
 			if (!w->model || w->version != ver) {
+				w->outro = svg::never;
 				bool ok = true;
 				std::string text = sp->path.empty() ? sp->text : read_file(sp->path, &ok), error;
 				w->model = ok && !trim(text).empty() ? svg::Model::load(text, sp->opts, error)
@@ -272,6 +291,8 @@ public:
 				tex->clear();
 				return;
 			}
+			if (w->outro != outro)
+				w->model->set_outro(w->outro = outro);
 			float lw, lh;
 			sp->logical_size(w->model->width, w->model->height, lw, lh);
 			auto px = [&](float v) {
@@ -312,6 +333,70 @@ public:
 				   : OBS_MEDIA_STATE_PAUSED;
 	}
 
+	// Intro: rewind the timeline and clear any pending outro.
+	void restart()
+	{
+		{
+			std::lock_guard lock(mutex);
+			outro_at = svg::never;
+		}
+		set_playback(true, 0);
+	}
+
+	// Show/activate hook: restarts (plays the intro) when it matches the "Restart on" setting.
+	void trigger(int when)
+	{
+		bool match;
+		{
+			std::lock_guard lock(mutex);
+			match = restart_on == when;
+		}
+		if (match)
+			restart();
+	}
+
+	// Outro: starts now (no-op if already running); hides the item afterwards if configured.
+	void play_outro()
+	{
+		std::lock_guard lock(mutex);
+		if (outro_at == svg::never)
+			outro_at = time;
+		playing = true;
+		ended = false;
+		dirty = true;
+	}
+
+	// Hides every scene item (including inside groups) that shows this source, on the UI thread.
+	void hide_scene_items()
+	{
+		obs_queue_task(
+			OBS_TASK_UI,
+			[](void *p) {
+				obs_weak_source_t *weak = static_cast<obs_weak_source_t *>(p);
+				if (obs_source_t *src = obs_weak_source_get_source(weak)) {
+					obs_enum_scenes(
+						[](void *s, obs_source_t *scene) {
+							obs_scene_enum_items(obs_scene_from_source(scene), hide_item,
+									     s);
+							return true;
+						},
+						src);
+					obs_source_release(src);
+				}
+				obs_weak_source_release(weak);
+			},
+			obs_source_get_weak_source(source), false);
+	}
+
+	static bool hide_item(obs_scene_t *, obs_sceneitem_t *item, void *src)
+	{
+		if (obs_sceneitem_get_source(item) == src)
+			obs_sceneitem_set_visible(item, false);
+		if (obs_sceneitem_is_group(item))
+			obs_sceneitem_group_enum_items(item, hide_item, src);
+		return true;
+	}
+
 	void set_playback(bool play, double t = -1)
 	{
 		std::lock_guard lock(mutex);
@@ -336,7 +421,9 @@ public:
 	std::shared_ptr<const Spec> spec = std::make_shared<Spec>();
 	uint64_t version = 0;
 	double time = 0, fps = 30, speed = 1;
-	bool playing = true, ended = false, loop = true, restart_on_activate = false, scale_to_render = true;
+	double outro_at = svg::never;
+	int restart_on = 2; // 0 never, 1 when shown in any view, 2 when active in program
+	bool playing = true, ended = false, loop = true, scale_to_render = true;
 	time_t mtime = 0;
 	float check_timer = 0;
 
@@ -450,7 +537,11 @@ static void add_common(obs_properties_t *p, bool media)
 
 	obs_properties_t *anim = obs_properties_create();
 	obs_properties_add_bool(anim, "loop", obs_module_text("Loop"));
-	obs_properties_add_bool(anim, "restart_on_activate", obs_module_text("RestartOnActivate"));
+	auto *restart = obs_properties_add_list(anim, "restart_on", obs_module_text("RestartOn"), OBS_COMBO_TYPE_LIST,
+						OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(restart, obs_module_text("RestartOn.Never"), 0);
+	obs_property_list_add_int(restart, obs_module_text("RestartOn.Show"), 1);
+	obs_property_list_add_int(restart, obs_module_text("RestartOn.Activate"), 2);
 	auto *fps = obs_properties_add_int_slider(anim, "fps", obs_module_text("FpsCap"), 1, 240, 1);
 	obs_property_set_long_description(fps, obs_module_text("FpsCap.Description"));
 	auto *speed = obs_properties_add_float_slider(anim, "speed", obs_module_text("Speed"), 1, 400, 1);
@@ -465,6 +556,107 @@ static void common_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "loop", true);
 	obs_data_set_default_int(s, "fps", 60);
 	obs_data_set_default_double(s, "speed", 100);
+	obs_data_set_default_int(s, "restart_on", 2);
+	for (auto [pre, dur, easing] : {std::tuple{"intro", 0.6, "ease-out"}, std::tuple{"loop", 2.0, "ease-in-out"},
+					std::tuple{"outro", 0.6, "ease-in"}}) {
+		obs_data_set_default_string(s, key(pre, "preset").c_str(), "none");
+		obs_data_set_default_double(s, key(pre, "duration").c_str(), dur);
+		obs_data_set_default_string(s, key(pre, "easing").c_str(), easing);
+	}
+	obs_data_set_default_double(s, "loop_amount", 100);
+	obs_data_set_default_double(s, "anim_margin", 10);
+	obs_data_set_default_int(s, "loop_color1", 0xFFFFFFFF);
+	obs_data_set_default_int(s, "loop_color2", 0xFF0000FF);
+}
+
+static svg::Timeline read_timeline(obs_data_t *s)
+{
+	svg::Timeline tl;
+	for (auto [clip, pre] :
+	     {std::pair{&tl.intro, "intro"}, std::pair{&tl.loop, "loop"}, std::pair{&tl.outro, "outro"}}) {
+		clip->preset = obs_data_get_string(s, key(pre, "preset").c_str());
+		clip->duration = obs_data_get_double(s, key(pre, "duration").c_str());
+		clip->delay = obs_data_get_double(s, key(pre, "delay").c_str());
+		clip->easing = obs_data_get_string(s, key(pre, "easing").c_str());
+	}
+	tl.loop_target = trim(obs_data_get_string(s, "loop_target"));
+	tl.loop_count = (double)obs_data_get_int(s, "loop_count");
+	tl.loop_alternate = obs_data_get_bool(s, "loop_alternate");
+	tl.amount = obs_data_get_double(s, "loop_amount") / 100;
+	tl.color1 = from_obs(obs_data_get_int(s, "loop_color1"));
+	tl.color2 = from_obs(obs_data_get_int(s, "loop_color2"));
+	tl.hold = obs_data_get_double(s, "outro_hold");
+	tl.hide_after = obs_data_get_bool(s, "outro_hide");
+	tl.margin = obs_data_get_double(s, "anim_margin") / 100;
+	return tl;
+}
+
+// Intro / Loop / Outro preset groups.
+static void add_timeline(obs_properties_t *p, SvgSource *self)
+{
+	auto clip = [&](const char *pre, const char *title, const std::vector<svg::Preset> &presets, bool delay) {
+		obs_properties_t *g = obs_properties_create();
+		auto *list = obs_properties_add_list(g, key(pre, "preset").c_str(), obs_module_text("Preset"),
+						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		for (auto &pr : presets)
+			obs_property_list_add_string(list, obs_module_text(pr.label), pr.id);
+		auto *d = obs_properties_add_float_slider(g, key(pre, "duration").c_str(), obs_module_text("Duration"),
+							  0.05, 30, 0.05);
+		obs_property_float_set_suffix(d, " s");
+		if (delay)
+			obs_property_float_set_suffix(obs_properties_add_float_slider(g, key(pre, "delay").c_str(),
+										      obs_module_text("Delay"), 0, 30,
+										      0.05),
+						      " s");
+		auto *e = obs_properties_add_list(g, key(pre, "easing").c_str(), obs_module_text("Easing"),
+						  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		for (auto &pr : svg::easings())
+			obs_property_list_add_string(e, obs_module_text(pr.label), pr.id);
+		obs_properties_add_group(p, (std::string(pre) + "_group").c_str(), obs_module_text(title),
+					 OBS_GROUP_NORMAL, g);
+		return g;
+	};
+	obs_properties_t *intro = clip("intro", "Intro", svg::entrance_presets(), true);
+	obs_properties_add_button2(
+		intro, "play_intro", obs_module_text("PlayIntro"),
+		[](obs_properties_t *, obs_property_t *, void *d) {
+			static_cast<SvgSource *>(d)->restart();
+			return false;
+		},
+		self);
+	obs_properties_t *loop = clip("loop", "Emphasis", svg::emphasis_presets(), true);
+	auto *count = obs_properties_add_int(loop, "loop_count", obs_module_text("RepeatCount"), 0, 10000, 1);
+	obs_property_set_long_description(count, obs_module_text("RepeatCount.Description"));
+	obs_properties_add_bool(loop, "loop_alternate", obs_module_text("Alternate"));
+	auto *margin = obs_properties_add_float_slider(loop, "anim_margin", obs_module_text("Margin"), 0, 100, 1);
+	obs_property_float_set_suffix(margin, "%");
+	obs_property_set_long_description(margin, obs_module_text("Margin.Description"));
+	auto *amount = obs_properties_add_float_slider(loop, "loop_amount", obs_module_text("Intensity"), 10, 300, 5);
+	obs_property_float_set_suffix(amount, "%");
+	auto *target = obs_properties_add_text(loop, "loop_target", obs_module_text("Target"), OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(target, obs_module_text("Target.Description"));
+	obs_properties_add_color_alpha(loop, "loop_color1", obs_module_text("Paint.Color1"));
+	obs_properties_add_color_alpha(loop, "loop_color2", obs_module_text("Paint.Color2"));
+	obs_property_set_modified_callback(
+		obs_properties_get(loop, "loop_preset"), [](obs_properties_t *props, obs_property_t *, obs_data_t *s) {
+			bool color = !strcmp(obs_data_get_string(s, "loop_preset"), "color");
+			obs_property_set_visible(obs_properties_get(props, "loop_color1"), color);
+			obs_property_set_visible(obs_properties_get(props, "loop_color2"), color);
+			obs_property_set_visible(obs_properties_get(props, "loop_amount"), !color);
+			return true;
+		});
+	obs_properties_t *outro = clip("outro", "Outro", svg::entrance_presets(), false);
+	auto *hold = obs_properties_add_float_slider(outro, "outro_hold", obs_module_text("Hold"), 0, 600, 0.5);
+	obs_property_float_set_suffix(hold, " s");
+	obs_property_set_long_description(hold, obs_module_text("Hold.Description"));
+	obs_properties_add_bool(outro, "outro_hide", obs_module_text("HideAfterOutro"));
+	obs_properties_add_button2(
+		outro, "play_outro", obs_module_text("PlayOutro"),
+		[](obs_properties_t *, obs_property_t *, void *d) {
+			static_cast<SvgSource *>(d)->play_outro();
+			return false;
+		},
+		self);
 }
 
 obs_properties_t *SvgSource::properties()
@@ -560,6 +752,7 @@ obs_properties_t *SvgSource::properties()
 			this);
 		obs_properties_add_group(p, "remap", obs_module_text("ColorRemap"), OBS_GROUP_NORMAL, remap);
 	}
+	add_timeline(p, this);
 	add_common(p, kind == SvgFile);
 	return p;
 }
@@ -641,21 +834,17 @@ template<Kind K> static void register_kind(const char *id, const char *name_key,
 		return (uint32_t)std::lround(h);
 	};
 	info.activate = [](void *v) {
-		auto *d = static_cast<SvgSource *>(v);
-		bool restart;
-		{
-			std::lock_guard lock(d->mutex);
-			restart = d->restart_on_activate;
-		}
-		if (restart)
-			d->set_playback(true, 0);
+		static_cast<SvgSource *>(v)->trigger(2);
+	};
+	info.show = [](void *v) {
+		static_cast<SvgSource *>(v)->trigger(1);
 	};
 	if (K == SvgFile) {
 		info.media_play_pause = [](void *d, bool pause) {
 			static_cast<SvgSource *>(d)->set_playback(!pause);
 		};
 		info.media_restart = [](void *d) {
-			static_cast<SvgSource *>(d)->set_playback(true, 0);
+			static_cast<SvgSource *>(d)->restart();
 		};
 		info.media_stop = [](void *d) {
 			static_cast<SvgSource *>(d)->set_playback(false, 0);
