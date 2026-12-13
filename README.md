@@ -1,59 +1,94 @@
-# OBS Plugin Template
+# Vector
 
-## Introduction
+Vector is an OBS Studio plugin that adds image and vector sources which never block the graphics thread.
+Decoding, parsing, animation and rasterization all run on a shared worker pool. The graphics thread only
+uploads finished frames.
 
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
+## Sources
 
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
+| Source | What it does |
+|---|---|
+| **Image (Vector Async)** | A drop-in replacement for the image source. It handles PNG, JPEG, BMP, TGA, PSD, and anything else FFmpeg decodes, plus animated **GIF, APNG and WebP**. Animations under the memory limit are fully cached, and sources showing the same file share one decode. Larger animations stream from disk with a small decode-ahead queue. The file reloads on change, can unload when hidden, and can restart when the source becomes active. |
+| **SVG (Vector)** | Renders an SVG file or inline markup with [lunasvg](https://github.com/sammycage/lunasvg), and plays SMIL and CSS animations (details below). It supports media controls and hotkeys (play/pause, restart, stop, seek) and has a frame rate cap and speed control. |
+| **Text (Vector SVG)** | Vector text with any system font. Fill can be a solid color, linear gradient or radial gradient, with an optional outline, alignment and line spacing. |
+| **Shape (Vector)** | Rectangle (rounded), ellipse, polygon, star and line shapes, with gradient fills and strokes. |
 
-## Supported Build Environments
+All three SVG-based sources support:
+- **Crisp scaling.** The source is re-rasterized at the scene item's actual scale (0.1x–8x) instead of stretching a bitmap.
+- **Custom CSS injection.** Selectors, `!important`, `@keyframes` and `animation` all work, so you can animate text and shapes too.
 
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
+### SVG coloring
+- **Recolor**: replace every color with a solid color, a linear gradient or a radial gradient. Alpha and anti-aliasing are kept.
+- **Color remap**: every distinct color in the document is listed under *Color remap* and can be changed on its own. This also applies to colors inside gradients, stylesheets and animation values.
+- **currentColor** override, separate **fill** and **stroke opacity**, and overall **opacity**.
 
-## Quick Start
+### Animation presets (SVG, Text and Shape)
+Each source has **Intro**, **Emphasis (loop)** and **Outro** groups, so you can animate it without writing CSS:
+- **Intro / Outro**: fade, zoom, pop, slide (left/right/up/down), drop, spin, flip, and draw strokes. Each has its own duration, delay and easing (including back/overshoot and expo). The outro plays the chosen effect in reverse, with the easing mirrored so it reads the same way.
+- **Emphasis**: spin, pulse, heartbeat, breathe, blink, bounce, float, shake, swing, wobble and color cycle.
+  - Settings: repeat count, alternate direction and intensity.
+  - **Target**: the whole image, or a CSS selector (`#logo`, `.star`, `path`) to animate only part of an SVG. Each matched element moves around its own center.
+- **When it plays**:
+  - The intro runs when the source is active in program or shown in any view (configurable), and also from the *Play intro* button or hotkey.
+  - The outro runs from the *Play outro* button or hotkey, or by itself after an **auto-outro hold** time.
+  - **Hide scene item after outro** turns the source off once the outro ends. This gives a full alert flow: show, intro, hold, outro, hidden.
+- **Canvas margin** (default 10%) adds room so effects that grow or move aren't clipped.
+- **Limitation**: clicking the eye icon hides the item instantly, so an outro can't play on a manual hide. Use *Play outro* (button or hotkey) together with *Hide scene item after outro*.
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+Presets compile to CSS keyframes on the same engine described below, and work alongside animations already in the file.
 
-## Documentation
+### Animation editor
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+A dockable panel (**Docks → Vector Animation**, or *Open Animation Editor* in any Vector source's properties) that edits the selected SVG, Text or Shape source:
 
-Suggested reading to get up and running:
+- **Targeting**: pick an element in the tree, click it in the preview (hit-tested at the current time), or type any CSS selector. Elements without an `id` get stable position-based ids (`#__p1_0`).
+- **Timeline**: the preset clips (intro / emphasis / outro) and custom keyframe tracks on one timeline. Drag clips to change delay, drag their right edge for duration, right-click to change the preset.
+- **Keyframe tracks**: Move X/Y, Scale, Rotate, Opacity, Fill and Stroke. *Add Key* inserts a key at the playhead; double-click a track to add one, drag keys to retime (snaps to 50 ms, hold Shift for free movement), right-click for easing or delete. The selected key's value and easing can also be edited below the timeline.
+- **Preview**: scrub the ruler or press Play; scrubbing also seeks the source on the canvas.
+- Tracks are their own layer: presets keep working, and the intro/outro triggers (restart on show/activate, *Play outro*, hide after outro) apply to both. Set *Loop* to repeat the tracks every *Length* seconds.
+- Edits are saved to the source settings immediately. Pressing *Cancel* in an open properties dialog reverts them, so close it with *OK*.
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
+Transform tracks of one element are combined (translate, then rotate/scale about the element's center) and compile to CSS keyframes like the presets. A track replaces CSS animations the file already defines on that same element.
 
-## GitHub Actions & CI
+### SVG animation support
+- **SMIL**:
+  - Elements: `<animate>`, `<set>`, `<animateTransform>`, `<animateMotion>` (with `path`, `<mpath>`, `keyPoints` and `rotate="auto"`), and `<animateColor>`.
+  - Timing: `begin`/`end` offsets and syncbase (`a.end+1s`, which covers looping chains), `dur`, `repeatCount`, `repeatDur` and `fill="freeze"`.
+  - Interpolation: `values`, `keyTimes`, and `calcMode` discrete, linear, paced and spline (`keySplines`).
+  - Composition: from/to/by, `additive` and `accumulate`.
+- **CSS**:
+  - `@keyframes` with any animatable property, `animation` shorthand and longhands, and per-keyframe timing functions.
+  - Easings: `ease*`, `cubic-bezier()` and `steps()`.
+  - Iteration count, direction and fill mode.
+  - 2D `transform` with `transform-origin` and `transform-box`.
+- **Values**: numbers, lengths, colors, transform lists and path data with matching structure are interpolated. Anything else switches discretely.
+- **Not supported**:
+  - Event-based begins (`click`, `mouseover`), because a stream has no pointer input.
+  - Pseudo-class selectors.
+  - CSS specificity when several rules set `animation`. The last rule wins.
 
-Default GitHub Actions workflows are available for the following repository actions:
+## Building
 
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
+Vector uses the standard [OBS plugin template](https://github.com/obsproject/obs-plugintemplate) build system. CI builds Windows, macOS and Ubuntu 24.04.
 
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
+Requirements on top of the template:
+- **Fetched at configure time** (static, MIT/BSD): lunasvg 3.5, pugixml 1.15 and libwebp 1.6.
+- **FFmpeg**: comes with obs-deps on Windows and macOS. On Ubuntu, install `libavcodec-dev libavformat-dev libavutil-dev libswscale-dev`.
+- **Qt 6 and obs-frontend-api** for the editor dock: provided by the template (obs-deps Qt on Windows/macOS, `qt6-base-dev` and the OBS packages on Ubuntu).
 
-### Retrieving build artifacts
+```sh
+cmake --preset ubuntu-x86_64
+cmake --build --preset ubuntu-x86_64
+```
 
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
+## Layout
 
-### Building a Release
-
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
-
-## Signing and Notarizing on macOS
-
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+| Path | Purpose |
+|---|---|
+| `src/common.*` | Worker pool, latest-wins serial job queue, premultiplied texture upload, colors, file helpers |
+| `src/image-source.cpp` | Async image source (FFmpeg + libwebp decoders, shared cache, streaming) |
+| `src/svg/model.*` | SVG preprocessing (color remap, CSS injection), rendering, recolor pass |
+| `src/svg/animation.*` | SMIL timing engine and CSS keyframe engine |
+| `src/svg/presets.*` | Preset timeline and keyframe-track data, compiled to CSS keyframes |
+| `src/svg-sources.cpp` | SVG, Text and Shape sources sharing one async rasterization pipeline |
+| `src/editor.cpp`, `src/api.hpp` | Qt animation editor dock and its bridge to the sources |
