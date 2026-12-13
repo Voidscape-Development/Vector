@@ -101,10 +101,7 @@ endif()
 if(ENABLE_QT)
   find_package(Qt6 REQUIRED COMPONENTS Widgets Core)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
-  set_target_properties(
-    ${CMAKE_PROJECT_NAME}
-    PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
-  )
+  # No Q_OBJECT classes: skip moc (its compiler probe breaks on recent Xcode toolchains)
 endif()
 
 target_sources(
