@@ -16,7 +16,7 @@ You should have received a copy of the GNU General Public License along
 with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
-#include "common.hpp"
+#include "api.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -31,12 +31,14 @@ bool obs_module_load(void)
 	vector::pool::start();
 	vector::register_image_source();
 	vector::register_svg_sources();
+	vector::editor_load();
 	obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
 	return true;
 }
 
 void obs_module_unload(void)
 {
+	vector::editor_unload();
 	vector::pool::stop();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

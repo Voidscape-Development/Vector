@@ -1,8 +1,7 @@
 // SVG, Text and Shape sources. All three generate/load an SVG document and share one asynchronous
 // rasterization pipeline: parsing, animation and rendering run on the worker pool, the graphics thread
 // only uploads finished frames. Rasterization follows the scene item scale so output stays crisp.
-#include "common.hpp"
-#include "svg/model.hpp"
+#include "api.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -113,8 +112,6 @@ static std::string num(double v)
 	return buf;
 }
 
-static svg::Timeline read_timeline(obs_data_t *s);
-
 /* ---------------------------------------------------------------- source -- */
 
 class SvgSource {
@@ -174,6 +171,7 @@ public:
 			build_shape(s, *sp);
 		}
 		o.timeline = read_timeline(s);
+		o.keys = read_keyframes(s);
 		{
 			std::lock_guard lock(mutex);
 			spec = sp;
@@ -569,7 +567,7 @@ static void common_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "loop_color2", 0xFF0000FF);
 }
 
-static svg::Timeline read_timeline(obs_data_t *s)
+svg::Timeline read_timeline(obs_data_t *s)
 {
 	svg::Timeline tl;
 	for (auto [clip, pre] :
@@ -662,6 +660,13 @@ static void add_timeline(obs_properties_t *p, SvgSource *self)
 obs_properties_t *SvgSource::properties()
 {
 	obs_properties_t *p = obs_properties_create();
+	obs_properties_add_button2(
+		p, "open_editor", obs_module_text("OpenEditor"),
+		[](obs_properties_t *, obs_property_t *, void *d) {
+			open_editor(static_cast<SvgSource *>(d)->source);
+			return false;
+		},
+		this);
 	if (kind == Text) {
 		obs_properties_add_font(p, "font", obs_module_text("Font"));
 		obs_properties_add_text(p, "text", obs_module_text("Text"), OBS_TEXT_MULTILINE);
@@ -755,6 +760,105 @@ obs_properties_t *SvgSource::properties()
 	add_timeline(p, this);
 	add_common(p, kind == SvgFile);
 	return p;
+}
+
+/* ------------------------------------------------------------ editor api -- */
+
+static SvgSource *as_vector(obs_source_t *src)
+{
+	const char *id = src ? obs_source_get_unversioned_id(src) : nullptr;
+	if (!id ||
+	    (strcmp(id, "vector_svg_source") && strcmp(id, "vector_text_source") && strcmp(id, "vector_shape_source")))
+		return nullptr;
+	return static_cast<SvgSource *>(obs_obj_get_data(src));
+}
+
+bool is_vector_source(obs_source_t *src)
+{
+	return as_vector(src);
+}
+
+bool source_document(obs_source_t *src, std::string &text, svg::Options &opts, uint64_t &version)
+{
+	SvgSource *s = as_vector(src);
+	if (!s)
+		return false;
+	std::shared_ptr<const Spec> sp;
+	{
+		std::lock_guard lock(s->mutex);
+		sp = s->spec;
+		version = s->version;
+	}
+	bool ok = true;
+	text = sp->path.empty() ? sp->text : read_file(sp->path, &ok);
+	opts = sp->opts;
+	return ok;
+}
+
+void source_seek(obs_source_t *src, double t, bool play)
+{
+	if (SvgSource *s = as_vector(src))
+		s->set_playback(play, t);
+}
+
+svg::Keyframes read_keyframes(obs_data_t *s)
+{
+	svg::Keyframes k;
+	obs_data_t *e = obs_data_get_obj(s, "editor");
+	if (!e)
+		return k;
+	k.length = obs_data_has_user_value(e, "length") ? obs_data_get_double(e, "length") : 5;
+	k.loop = obs_data_get_bool(e, "loop");
+	obs_data_array_t *tracks = obs_data_get_array(e, "tracks");
+	for (size_t i = 0; i < obs_data_array_count(tracks); i++) {
+		obs_data_t *t = obs_data_array_item(tracks, i);
+		auto &tr = k.tracks.emplace_back();
+		tr.target = obs_data_get_string(t, "target");
+		tr.prop = obs_data_get_string(t, "prop");
+		obs_data_array_t *keys = obs_data_get_array(t, "keys");
+		for (size_t j = 0; j < obs_data_array_count(keys); j++) {
+			obs_data_t *kd = obs_data_array_item(keys, j);
+			tr.keys.push_back({obs_data_get_double(kd, "t"), obs_data_get_string(kd, "v"),
+					   obs_data_get_string(kd, "e")});
+			obs_data_release(kd);
+		}
+		std::stable_sort(tr.keys.begin(), tr.keys.end(), [](auto &a, auto &b) { return a.t < b.t; });
+		obs_data_array_release(keys);
+		obs_data_release(t);
+	}
+	obs_data_array_release(tracks);
+	obs_data_release(e);
+	return k;
+}
+
+void write_keyframes(obs_data_t *s, const svg::Keyframes &k)
+{
+	obs_data_t *e = obs_data_create();
+	obs_data_array_t *tracks = obs_data_array_create();
+	obs_data_set_double(e, "length", k.length);
+	obs_data_set_bool(e, "loop", k.loop);
+	for (auto &tr : k.tracks) {
+		obs_data_t *t = obs_data_create();
+		obs_data_array_t *keys = obs_data_array_create();
+		obs_data_set_string(t, "target", tr.target.c_str());
+		obs_data_set_string(t, "prop", tr.prop.c_str());
+		for (auto &key : tr.keys) {
+			obs_data_t *kd = obs_data_create();
+			obs_data_set_double(kd, "t", key.t);
+			obs_data_set_string(kd, "v", key.value.c_str());
+			obs_data_set_string(kd, "e", key.easing.c_str());
+			obs_data_array_push_back(keys, kd);
+			obs_data_release(kd);
+		}
+		obs_data_set_array(t, "keys", keys);
+		obs_data_array_push_back(tracks, t);
+		obs_data_array_release(keys);
+		obs_data_release(t);
+	}
+	obs_data_set_array(e, "tracks", tracks);
+	obs_data_set_obj(s, "editor", e);
+	obs_data_array_release(tracks);
+	obs_data_release(e);
 }
 
 /* ---------------------------------------------------------- registration -- */

@@ -6,29 +6,6 @@
 
 namespace vector::svg {
 
-// Minimal "{}" formatter (std::format with floating point needs macOS 13.3+).
-static std::string arg(double v)
-{
-	char b[32];
-	snprintf(b, sizeof b, "%g", v);
-	return b;
-}
-static std::string arg(const std::string &v)
-{
-	return v;
-}
-template<class... A> static std::string sf(const char *f, const A &...a)
-{
-	std::string parts[] = {arg(a)..., ""}, out = f;
-	size_t pos = 0;
-	for (auto &part : parts)
-		if ((pos = out.find("{}", pos)) != std::string::npos) {
-			out.replace(pos, 2, part);
-			pos += part.size();
-		}
-	return out;
-}
-
 const std::vector<Preset> &entrance_presets()
 {
 	static const std::vector<Preset> v = {
@@ -71,6 +48,20 @@ const std::vector<Preset> &easings()
 		{"cubic-bezier(0.34,1.56,0.64,1)", "Easing.BackOut"},
 		{"cubic-bezier(0.36,0,0.66,-0.56)", "Easing.BackIn"},
 		{"cubic-bezier(0.16,1,0.3,1)", "Easing.ExpoOut"},
+	};
+	return v;
+}
+
+const std::vector<Preset> &track_props()
+{
+	static const std::vector<Preset> v = {
+		{"x", "Prop.X"},
+		{"y", "Prop.Y"},
+		{"scale", "Prop.Scale"},
+		{"rotate", "Prop.Rotate"},
+		{"opacity", "Prop.Opacity"},
+		{"fill", "Prop.Fill"},
+		{"stroke", "Prop.Stroke"},
 	};
 	return v;
 }

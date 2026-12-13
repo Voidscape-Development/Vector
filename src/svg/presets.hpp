@@ -2,6 +2,7 @@
 
 #include "common.hpp"
 
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -34,12 +35,60 @@ struct Timeline {
 	double intro_end() const { return intro.on() ? intro.delay + intro.duration : 0; }
 };
 
+// Editor keyframe track: one property of the elements matching a CSS selector. A key's easing shapes
+// the segment that starts at it. Props: x, y (px), scale, rotate (deg), opacity, fill, stroke.
+struct Key {
+	double t = 0;
+	std::string value, easing = "ease-in-out";
+};
+struct Track {
+	std::string target, prop;
+	std::vector<Key> keys;
+};
+// The editor layer: custom tracks that coexist with (and play alongside) the presets.
+struct Keyframes {
+	std::vector<Track> tracks;
+	double length = 5;
+	bool loop = false;
+	bool active() const
+	{
+		for (auto &t : tracks)
+			if (!t.keys.empty())
+				return true;
+		return false;
+	}
+};
+
 struct Preset {
 	const char *id, *label;
 };
 const std::vector<Preset> &entrance_presets();
 const std::vector<Preset> &emphasis_presets();
 const std::vector<Preset> &easings();
+const std::vector<Preset> &track_props();
+
+// Minimal "{}" formatter (std::format with floating point needs macOS 13.3+).
+inline std::string sf_arg(double v)
+{
+	char b[32];
+	snprintf(b, sizeof b, "%g", v);
+	return b;
+}
+inline std::string sf_arg(const std::string &v)
+{
+	return v;
+}
+template<class... A> std::string sf(const char *f, const A &...a)
+{
+	std::string parts[] = {sf_arg(a)..., ""}, out = f;
+	size_t pos = 0;
+	for (auto &part : parts)
+		if ((pos = out.find("{}", pos)) != std::string::npos) {
+			out.replace(pos, 2, part);
+			pos += part.size();
+		}
+	return out;
+}
 
 static constexpr double never = std::numeric_limits<double>::infinity();
 static constexpr const char *fx_id = "__vector_fx", *root_id = "__vector_root";

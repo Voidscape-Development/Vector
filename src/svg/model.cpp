@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstring>
 #include <numbers>
 #include <regex>
@@ -95,6 +96,137 @@ struct Remapper {
 };
 } // namespace
 
+void assign_ids(pugi::xml_node root)
+{
+	std::function<void(pugi::xml_node, const std::string &)> walk = [&](pugi::xml_node n, const std::string &path) {
+		int i = 0;
+		for (auto c : n.children()) {
+			if (c.type() != pugi::node_element)
+				continue;
+			std::string p = path + (path.empty() ? "" : "_") + std::to_string(i++);
+			if (!c.attribute("id"))
+				c.append_attribute("id") = ("__p" + p).c_str();
+			walk(c, p);
+		}
+	};
+	walk(root, "");
+}
+
+// Compiles editor tracks to per-element CSS keyframes. Transform tracks of one element are merged into a
+// single transform (translate, then rotate/scale about the element's center, then its own transform);
+// segments whose tracks disagree on easing are sampled so every track keeps its own curve.
+static std::string editor_css(const Keyframes &kf, lunasvg::Document &doc)
+{
+	static const std::set<std::string> xf = {"x", "y", "scale", "rotate"};
+	double len = std::max(kf.length, 0.01);
+	std::string css, spec = sf(" {}s linear 0s {} normal both", len, kf.loop ? "infinite" : "1");
+	auto pct = [&](double t) {
+		return sf("{}%", std::clamp(t / len, 0.0, 1.0) * 100);
+	};
+	auto num = [](const Key &k) {
+		return strtod(k.value.c_str(), nullptr);
+	};
+	auto value = [&](const Track &tr, double t) {
+		auto &k = tr.keys;
+		if (t <= k.front().t)
+			return num(k.front());
+		if (t >= k.back().t)
+			return num(k.back());
+		size_t i = std::upper_bound(k.begin(), k.end(), t, [](double v, const Key &x) { return v < x.t; }) -
+			   k.begin() - 1;
+		double f = (t - k[i].t) / std::max(k[i + 1].t - k[i].t, 1e-9);
+		return num(k[i]) + (num(k[i + 1]) - num(k[i])) * ease(k[i].easing, f);
+	};
+	auto key_at = [](const Track &tr, double t) -> const Key * {
+		for (auto &k : tr.keys)
+			if (std::abs(k.t - t) < 1e-6)
+				return &k;
+		return nullptr;
+	};
+	std::vector<std::pair<std::string, std::vector<std::string>>> rules; // element id -> animations
+	int n = 0;
+	std::vector<std::string> targets;
+	for (auto &tr : kf.tracks)
+		if (!tr.keys.empty() && std::find(targets.begin(), targets.end(), tr.target) == targets.end())
+			targets.push_back(tr.target);
+	for (auto &target : targets) {
+		std::vector<const Track *> xs, others;
+		for (auto &tr : kf.tracks)
+			if (tr.target == target && !tr.keys.empty())
+				(xf.contains(tr.prop) ? xs : others).push_back(&tr);
+		for (auto &el : doc.querySelectorAll(target)) {
+			std::string id = el.getAttribute("id");
+			if (id.empty())
+				continue;
+			auto &list = rules.emplace_back(id, std::vector<std::string>{}).second;
+			for (auto *tr : others) {
+				std::string name = sf("vec-ed{}", n++);
+				css += "@keyframes " + name + "{";
+				if (tr->keys.front().t > 0)
+					css += "0%{" + tr->prop + ":" + tr->keys.front().value + "}";
+				for (auto &k : tr->keys)
+					css += pct(k.t) + "{" + tr->prop + ":" + k.value +
+					       ";animation-timing-function:" + k.easing + "}";
+				css += "100%{" + tr->prop + ":" + tr->keys.back().value + "}}";
+				list.push_back(name + spec);
+			}
+			if (xs.empty())
+				continue;
+			auto bb = el.getBoundingBox();
+			double cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+			std::string base = el.getAttribute("transform");
+			auto frame = [&](double t) {
+				double v[4] = {0, 0, 1, 0}; // x y scale rotate
+				for (auto *tr : xs)
+					v[tr->prop == "x"       ? 0
+					  : tr->prop == "y"     ? 1
+					  : tr->prop == "scale" ? 2
+								: 3] = value(*tr, t);
+				return sf("translate({} {}) {} translate({} {}) rotate({}) scale({}) translate({} {})",
+					  v[0], v[1], base, cx, cy, v[3], v[2], -cx, -cy);
+			};
+			std::set<double> times = {0, len};
+			for (auto *tr : xs)
+				for (auto &k : tr->keys)
+					if (k.t > 0 && k.t < len)
+						times.insert(k.t);
+			std::vector<double> ts(times.begin(), times.end());
+			std::string name = sf("vec-ed{}", n++);
+			css += "@keyframes " + name + "{";
+			for (size_t i = 0; i + 1 < ts.size(); i++) {
+				double a = ts[i], b = ts[i + 1];
+				std::string e;
+				bool exact = true;
+				for (auto *tr : xs) {
+					if (value(*tr, a) == value(*tr, b))
+						continue;
+					const Key *k = key_at(*tr, a);
+					if (!k || !key_at(*tr, b) || (!e.empty() && e != k->easing))
+						exact = false;
+					else
+						e = k->easing;
+				}
+				int steps = exact ? 1 : 12;
+				for (int j = 0; j < steps; j++) {
+					double t = a + (b - a) * j / steps;
+					css += pct(t) + "{transform:" + frame(t) +
+					       ";animation-timing-function:" + (exact && !e.empty() ? e : "linear") +
+					       "}";
+				}
+			}
+			css += "100%{transform:" + frame(len) + "}}";
+			list.push_back(name + spec);
+		}
+	}
+	for (auto &[id, list] : rules) {
+		std::string joined;
+		for (auto &a : list)
+			joined += (joined.empty() ? "" : ", ") + a;
+		css += "#" + id + "{animation:" + joined + "}";
+	}
+	return css;
+}
+
 std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts, std::string &error)
 {
 	pugi::xml_document xml;
@@ -105,6 +237,7 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 		return nullptr;
 	}
 
+	assign_ids(root);
 	auto model = std::make_unique<Model>();
 	Remapper{opts, model->colors}.walk(root);
 
@@ -190,7 +323,7 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 		root_el.setAttribute("width", std::to_string(std::max(1.f, box.w + 2 * p)));
 		root_el.setAttribute("height", std::to_string(std::max(1.f, box.h + 2 * p)));
 	}
-	if (model->timed) {
+	if (model->timed || opts.keys.active()) {
 		auto root_el = model->doc->documentElement();
 		std::string box = root_el.getAttribute("viewBox");
 		std::replace(box.begin(), box.end(), ',', ' ');
@@ -201,7 +334,10 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 			w = model->doc->width();
 			h = model->doc->height();
 		}
-		model->anim.add_css(timeline_css(tl, w, h, strokes));
+		if (model->timed)
+			model->anim.add_css(timeline_css(tl, w, h, strokes));
+		if (opts.keys.active())
+			model->anim.add_css(editor_css(opts.keys, *model->doc));
 		if (tl.margin > 0) { // grow the canvas so scaling/moving presets are not clipped
 			double mx = w * tl.margin, my = h * tl.margin, sx = model->doc->width() / w,
 			       sy = model->doc->height() / h;

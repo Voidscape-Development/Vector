@@ -36,5 +36,7 @@ private:
 };
 
 double path_length(const std::string &d);
+// Evaluates a CSS timing function (linear, ease*, cubic-bezier(), steps()) at x in [0, 1].
+double ease(const std::string &easing, double x);
 
 } // namespace vector::svg

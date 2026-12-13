@@ -1365,6 +1365,11 @@ double path_length(const std::string &d)
 	return flatten_path(d).total();
 }
 
+double ease(const std::string &easing, double x)
+{
+	return Easing::parse(easing)(x);
+}
+
 bool Animator::animated() const
 {
 	return !s->channels.empty();

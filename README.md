@@ -37,6 +37,19 @@ Each source has **Intro**, **Emphasis (loop)** and **Outro** groups, so you can 
 
 Presets compile to CSS keyframes on the same engine described below, and work alongside animations already in the file.
 
+### Animation editor
+
+A dockable panel (**Docks → Vector Animation**, or *Open Animation Editor* in any Vector source's properties) that edits the selected SVG, Text or Shape source:
+
+- **Targeting**: pick an element in the tree, click it in the preview (hit-tested at the current time), or type any CSS selector. Elements without an `id` get stable position-based ids (`#__p1_0`).
+- **Timeline**: the preset clips (intro / emphasis / outro) and custom keyframe tracks on one timeline. Drag clips to change delay, drag their right edge for duration, right-click to change the preset.
+- **Keyframe tracks**: Move X/Y, Scale, Rotate, Opacity, Fill and Stroke. *Add Key* inserts a key at the playhead; double-click a track to add one, drag keys to retime (snaps to 50 ms, hold Shift for free movement), right-click for easing or delete. The selected key's value and easing can also be edited below the timeline.
+- **Preview**: scrub the ruler or press Play; scrubbing also seeks the source on the canvas.
+- Tracks are their own layer: presets keep working, and the intro/outro triggers (restart on show/activate, *Play outro*, hide after outro) apply to both. Set *Loop* to repeat the tracks every *Length* seconds.
+- Edits are saved to the source settings immediately. Pressing *Cancel* in an open properties dialog reverts them, so close it with *OK*.
+
+Transform tracks of one element are combined (translate, then rotate/scale about the element's center) and compile to CSS keyframes like the presets. A track replaces CSS animations the file already defines on that same element.
+
 ### SVG animation support
 - **SMIL**:
   - Elements: `<animate>`, `<set>`, `<animateTransform>`, `<animateMotion>` (with `path`, `<mpath>`, `keyPoints` and `rotate="auto"`), and `<animateColor>`.
@@ -61,6 +74,7 @@ Vector uses the standard [OBS plugin template](https://github.com/obsproject/obs
 Requirements on top of the template:
 - **Fetched at configure time** (static, MIT/BSD): lunasvg 3.5, pugixml 1.15 and libwebp 1.6.
 - **FFmpeg**: comes with obs-deps on Windows and macOS. On Ubuntu, install `libavcodec-dev libavformat-dev libavutil-dev libswscale-dev`.
+- **Qt 6 and obs-frontend-api** for the editor dock: provided by the template (obs-deps Qt on Windows/macOS, `qt6-base-dev` and the OBS packages on Ubuntu).
 
 ```sh
 cmake --preset ubuntu-x86_64
@@ -75,4 +89,6 @@ cmake --build --preset ubuntu-x86_64
 | `src/image-source.cpp` | Async image source (FFmpeg + libwebp decoders, shared cache, streaming) |
 | `src/svg/model.*` | SVG preprocessing (color remap, CSS injection), rendering, recolor pass |
 | `src/svg/animation.*` | SMIL timing engine and CSS keyframe engine |
+| `src/svg/presets.*` | Preset timeline and keyframe-track data, compiled to CSS keyframes |
 | `src/svg-sources.cpp` | SVG, Text and Shape sources sharing one async rasterization pipeline |
+| `src/editor.cpp`, `src/api.hpp` | Qt animation editor dock and its bridge to the sources |
