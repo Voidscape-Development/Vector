@@ -1,0 +1,241 @@
+#include "svg/model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <regex>
+#include <set>
+#include <sstream>
+
+namespace vector::svg {
+
+static const std::set<std::string, std::less<>> color_props = {"fill",        "stroke",         "stop-color", "color",
+							       "flood-color", "lighting-color", "solid-color"};
+
+// lunasvg's glyph caches are shared; serialize documents that render text.
+static std::mutex text_mutex;
+
+static std::string css_color(RGBA c)
+{
+	if (c.a == 255)
+		return hex(c);
+	char buf[48];
+	snprintf(buf, sizeof buf, "rgba(%d,%d,%d,%.3f)", c.r, c.g, c.b, c.a / 255.0);
+	return buf;
+}
+
+namespace {
+struct Remapper {
+	const Options &opts;
+	std::vector<uint32_t> &found;
+
+	std::string value(const std::string &v)
+	{
+		RGBA c;
+		if (!parse_color(v, c) || trim(v) == "transparent")
+			return v;
+		if (std::find(found.begin(), found.end(), c.rgb()) == found.end())
+			found.push_back(c.rgb());
+		auto it = opts.remap.find(c.rgb());
+		if (it == opts.remap.end())
+			return v;
+		RGBA n = it->second;
+		n.a = uint8_t(c.a * n.a / 255);
+		return css_color(n);
+	}
+
+	std::string list(const std::string &v)
+	{
+		std::string out;
+		std::stringstream ss(v);
+		for (std::string item; std::getline(ss, item, ';');)
+			out += (out.empty() ? "" : ";") + value(item);
+		return out;
+	}
+
+	std::string css(const std::string &text)
+	{
+		static const std::regex decl(R"(([A-Za-z-]+)(\s*:\s*)([^;}{!]+))");
+		std::string out;
+		auto last = text.cbegin();
+		for (std::sregex_iterator it(text.begin(), text.end(), decl), end; it != end; ++it) {
+			auto &m = *it;
+			out.append(last, m[0].first);
+			out += color_props.contains(m[1].str()) ? m[1].str() + m[2].str() + value(m[3].str())
+								: m[0].str();
+			last = m[0].second;
+		}
+		return out.append(last, text.cend());
+	}
+
+	void walk(pugi::xml_node n)
+	{
+		for (auto attr : n.attributes()) {
+			std::string_view name = attr.name();
+			if (color_props.contains(name))
+				attr.set_value(value(attr.value()).c_str());
+			else if (name == "style")
+				attr.set_value(css(attr.value()).c_str());
+		}
+		std::string_view tag = n.name();
+		if ((tag == "animate" || tag == "set" || tag == "animateColor") &&
+		    color_props.contains(std::string_view(n.attribute("attributeName").value()))) {
+			for (const char *k : {"values", "from", "to", "by"})
+				if (auto a = n.attribute(k))
+					a.set_value(list(a.value()).c_str());
+		}
+		for (auto c : n.children()) {
+			if (tag == "style" && (c.type() == pugi::node_pcdata || c.type() == pugi::node_cdata))
+				c.set_value(css(c.value()).c_str());
+			else if (c.type() == pugi::node_element)
+				walk(c);
+		}
+	}
+};
+} // namespace
+
+std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts, std::string &error)
+{
+	pugi::xml_document xml;
+	auto res = xml.load_buffer(text.data(), text.size(), pugi::parse_default | pugi::parse_ws_pcdata_single);
+	pugi::xml_node root = xml.child("svg");
+	if (!res || !root) {
+		error = res ? "No <svg> root element" : std::string("XML error: ") + res.description();
+		return nullptr;
+	}
+
+	auto model = std::make_unique<Model>();
+	Remapper{opts, model->colors}.walk(root);
+
+	std::string css = opts.css;
+	if (opts.fill_opacity < 1)
+		css += "\n* { fill-opacity: " + std::to_string(opts.fill_opacity) + " !important; }";
+	if (opts.stroke_opacity < 1)
+		css += "\n* { stroke-opacity: " + std::to_string(opts.stroke_opacity) + " !important; }";
+	if (!trim(css).empty())
+		root.append_child("style").append_child(pugi::node_pcdata).set_value(css.c_str());
+	if (!opts.current_color.empty()) {
+		root.remove_attribute("color");
+		root.append_attribute("color") = opts.current_color.c_str();
+	}
+
+	model->anim.collect(root);
+	model->has_text = root.find_node([](pugi::xml_node n) { return !strcmp(n.name(), "text"); });
+
+	std::ostringstream out;
+	xml.save(out, "", pugi::format_raw | pugi::format_no_declaration);
+	std::unique_lock lock(text_mutex, std::defer_lock);
+	if (model->has_text)
+		lock.lock();
+	model->doc = lunasvg::Document::loadFromData(out.str());
+	if (!model->doc) {
+		error = "Failed to parse SVG";
+		return nullptr;
+	}
+	if (opts.fit_content) {
+		auto box = model->doc->boundingBox();
+		float p = opts.padding;
+		auto root_el = model->doc->documentElement();
+		root_el.setAttribute("viewBox", std::to_string(box.x - p) + " " + std::to_string(box.y - p) + " " +
+							std::to_string(box.w + 2 * p) + " " +
+							std::to_string(box.h + 2 * p));
+		root_el.setAttribute("width", std::to_string(std::max(1.f, box.w + 2 * p)));
+		root_el.setAttribute("height", std::to_string(std::max(1.f, box.h + 2 * p)));
+	}
+	model->anim.bind(*model->doc);
+	model->width = model->doc->width();
+	model->height = model->doc->height();
+	if (model->width <= 0 || model->height <= 0) {
+		error = "SVG has no size (missing width/height/viewBox)";
+		return nullptr;
+	}
+	return model;
+}
+
+std::shared_ptr<Frame> Model::render(double t, uint32_t w, uint32_t h)
+{
+	std::unique_lock lock(text_mutex, std::defer_lock);
+	if (has_text)
+		lock.lock();
+	if (anim.animated())
+		anim.apply(t);
+	lunasvg::Bitmap bmp((int)w, (int)h);
+	if (bmp.isNull())
+		return nullptr;
+	bmp.clear(0);
+	doc->render(bmp, lunasvg::Matrix(w / width, 0, 0, h / height, 0, 0));
+	auto f = std::make_shared<Frame>();
+	f->width = w;
+	f->height = h;
+	f->pixels.resize(size_t(w) * h * 4);
+	for (uint32_t y = 0; y < h; y++)
+		memcpy(f->pixels.data() + size_t(y) * w * 4, bmp.data() + size_t(y) * bmp.stride(), size_t(w) * 4);
+	return f;
+}
+
+void apply_paint(Frame &f, const Paint &p, float opacity)
+{
+	if (p.mode == Paint::None && opacity >= 1)
+		return;
+	float rad = p.angle * std::numbers::pi_v<float> / 180, dx = std::cos(rad), dy = std::sin(rad);
+	float cx = f.width / 2.f, cy = f.height / 2.f;
+	float extent = std::abs(dx) * cx + std::abs(dy) * cy, rmax = std::hypot(cx, cy);
+	for (uint32_t y = 0; y < f.height; y++) {
+		uint8_t *px = f.pixels.data() + size_t(y) * f.width * 4;
+		for (uint32_t x = 0; x < f.width; x++, px += 4) {
+			float a = px[3] * opacity;
+			if (p.mode == Paint::None) {
+				for (int i = 0; i < 4; i++)
+					px[i] = uint8_t(px[i] * opacity + 0.5f);
+				continue;
+			}
+			float t = 0;
+			if (p.mode == Paint::Linear)
+				t = extent > 0 ? ((x - cx) * dx + (y - cy) * dy) / extent * 0.5f + 0.5f : 0;
+			else if (p.mode == Paint::Radial)
+				t = std::hypot(x - cx, y - cy) / rmax;
+			t = std::clamp(t, 0.f, 1.f);
+			auto mix = [&](uint8_t u, uint8_t v) {
+				return u + (v - u) * t;
+			};
+			float ca = mix(p.c1.a, p.c2.a) / 255.f * a / 255.f;
+			px[0] = uint8_t(mix(p.c1.b, p.c2.b) * ca + 0.5f);
+			px[1] = uint8_t(mix(p.c1.g, p.c2.g) * ca + 0.5f);
+			px[2] = uint8_t(mix(p.c1.r, p.c2.r) * ca + 0.5f);
+			px[3] = uint8_t(ca * 255 + 0.5f);
+		}
+	}
+}
+
+std::string paint_svg(const Paint &p, const std::string &id, std::string &defs)
+{
+	if (p.mode == Paint::None || p.mode == Paint::Solid)
+		return css_color(p.c1);
+	auto stops = "<stop offset=\"0\" stop-color=\"" + css_color(p.c1) + "\"/><stop offset=\"1\" stop-color=\"" +
+		     css_color(p.c2) + "\"/>";
+	if (p.mode == Paint::Radial) {
+		defs += "<radialGradient id=\"" + id + "\">" + stops + "</radialGradient>";
+	} else {
+		float rad = p.angle * std::numbers::pi_v<float> / 180, dx = std::cos(rad) / 2, dy = std::sin(rad) / 2;
+		char buf[160];
+		snprintf(buf, sizeof buf, "<linearGradient id=\"%s\" x1=\"%.4f\" y1=\"%.4f\" x2=\"%.4f\" y2=\"%.4f\">",
+			 id.c_str(), 0.5 - dx, 0.5 - dy, 0.5 + dx, 0.5 + dy);
+		defs += buf + stops + "</linearGradient>";
+	}
+	return "url(#" + id + ")";
+}
+
+std::string xml_escape(const std::string &s)
+{
+	std::string out;
+	for (char c : s)
+		out += c == '&'   ? "&amp;"
+		       : c == '<' ? "&lt;"
+		       : c == '>' ? "&gt;"
+		       : c == '"' ? "&quot;"
+				  : std::string(1, c);
+	return out;
+}
+
+} // namespace vector::svg

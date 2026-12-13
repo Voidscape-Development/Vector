@@ -1,15 +1,15 @@
 {
-    "display_name": "Plugin Template for OBS",
+    "display_name": "Vector",
     "id": "00000000-0000-0000-0000-000000000000",
     "version": "1.0.0",
-    "authors": ["Your Name"],
-    "name": "plugintemplate-for-obs",
-    "description": "A plugin template to build plugins from.",
-    "long_description": "A template plugin for OBS Studio that can be used as a starting point for developing new plugins.",
+    "authors": ["Voidscape Development"],
+    "name": "vector",
+    "description": "Async image, SVG, vector text and shape sources for OBS Studio.",
+    "long_description": "Vector adds an asynchronous image source (stills and animated GIF/APNG/WebP decoded off the graphics thread) plus SVG, text and shape sources rendered with lunasvg, with recoloring, crisp re-rasterization at any scale and SMIL/CSS animation playback.",
     "urls": {
-        "repository": "<URL TO YOUR REPOSITORY>",
-        "website": "<URL TO YOUR WEBSITE>",
-        "support": "<URL TO YOUR SUPPORT PAGE>"
+        "repository": "https://github.com/voidscape-development/vector",
+        "website": "https://github.com/voidscape-development/vector",
+        "support": "https://github.com/voidscape-development/vector/issues"
     },
     "has_banner": false,
     "has_icon": false
