@@ -35,6 +35,8 @@ if (( ! (${skips[(Ie)all]} + ${skips[(Ie)deps]}) )) {
     sudo apt-get install ${apt_args} gcc-${${target##*-}//_/-}-linux-gnu g++-${${target##*-}//_/-}-linux-gnu
   }
 
+  # The OBS PPA publishes an empty amd64v3 index that would supplant its amd64 one on 26.04 runners
+  print '#clear APT::Architecture-Variants;' | sudo tee /etc/apt/apt.conf.d/99zz-no-arch-variants > /dev/null
   sudo add-apt-repository --yes ppa:obsproject/obs-studio
   sudo apt update
 
