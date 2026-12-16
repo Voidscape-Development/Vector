@@ -69,7 +69,7 @@ Transform tracks of one element are combined (translate, then rotate/scale about
 
 ## Building
 
-Vector uses the standard [OBS plugin template](https://github.com/obsproject/obs-plugintemplate) build system. CI builds Windows, macOS and Ubuntu 24.04.
+Vector uses the standard [OBS plugin template](https://github.com/obsproject/obs-plugintemplate) build system. Vector targets **OBS Studio 33 and newer only**: it builds against OBS 33 and its obs-deps (FFmpeg 8, Qt 6.11), so older OBS releases refuse to load it. CI builds Windows (VS 2026), macOS (Xcode 26.5, macOS 13+) and Ubuntu 26.04.
 
 Requirements on top of the template:
 - **Fetched at configure time** (static, MIT/BSD): lunasvg 3.5, pugixml 1.15 and libwebp 1.6.
