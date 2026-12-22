@@ -32,7 +32,7 @@ Each source has **Intro**, **Emphasis (loop)** and **Outro** groups, so you can 
   - The intro runs when the source is active in program or shown in any view (configurable), and also from the *Play intro* button or hotkey.
   - The outro runs from the *Play outro* button or hotkey, or by itself after an **auto-outro hold** time.
   - **Hide scene item after outro** turns the source off once the outro ends. This gives a full alert flow: show, intro, hold, outro, hidden.
-- **Canvas margin** (default 10%) adds room so effects that grow or move aren't clipped.
+- **Canvas margin** (default 10%) adds room so effects that grow or move aren't clipped; presets that stay inside the image (fade, zoom, slide, blink...) add none.
 - **Limitation**: clicking the eye icon hides the item instantly, so an outro can't play on a manual hide. Use *Play outro* (button or hotkey) together with *Hide scene item after outro*.
 
 Presets compile to CSS keyframes on the same engine described below, and work alongside animations already in the file.

@@ -338,7 +338,9 @@ std::unique_ptr<Model> Model::load(const std::string &text, const Options &opts,
 			model->anim.add_css(timeline_css(tl, w, h, strokes));
 		if (opts.keys.active())
 			model->anim.add_css(editor_css(opts.keys, *model->doc));
-		if (tl.margin > 0) { // grow the canvas so scaling/moving presets are not clipped
+		if (tl.margin > 0 &&
+		    (tl.overflows() ||
+		     opts.keys.active())) { // grow the canvas so scaling/moving presets are not clipped
 			double mx = w * tl.margin, my = h * tl.margin, sx = model->doc->width() / w,
 			       sy = model->doc->height() / h;
 			root_el.setAttribute("viewBox", std::to_string(x - mx) + " " + std::to_string(y - my) + " " +

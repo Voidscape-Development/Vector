@@ -32,6 +32,15 @@ struct Timeline {
 	bool active() const { return intro.on() || loop.on() || outro.on(); }
 	bool draws() const { return intro.preset == "draw" || outro.preset == "draw"; }
 	double margin = 0; // extra canvas around the content (fraction of size) so motion isn't clipped
+	// Whether a preset draws outside the image bounds (grows, rotates or moves past the edges).
+	bool overflows() const
+	{
+		auto in = [](const Clip &c) {
+			return c.preset == "pop" || c.preset == "drop" || c.preset == "spin";
+		};
+		auto &l = loop.preset;
+		return in(intro) || in(outro) || (loop.on() && l != "breathe" && l != "blink" && l != "color");
+	}
 	double intro_end() const { return intro.on() ? intro.delay + intro.duration : 0; }
 };
 
