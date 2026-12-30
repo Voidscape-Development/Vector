@@ -49,9 +49,11 @@ using FramePtr = std::shared_ptr<const Frame>;
 class Texture {
 public:
 	~Texture();
-	void set(FramePtr frame);      // any thread
+	// any thread; fade > 0 crossfades from the current image over that many seconds
+	void set(FramePtr frame, float fade = 0);
 	void clear();                  // any thread
 	void draw(float cx, float cy); // graphics thread
+	static void free_effect();     // module unload
 	bool empty();
 	uint32_t width() const { return fw; }
 	uint32_t height() const { return fh; }
@@ -61,7 +63,9 @@ private:
 	std::mutex mutex;
 	FramePtr pending;
 	bool drop = false;
-	gs_texture_t *tex = nullptr;
+	float fade = 0;                               // crossfade length for the pending frame
+	gs_texture_t *tex = nullptr, *prev = nullptr; // prev: image being faded out
+	uint64_t fade_start = 0, fade_ns = 0;
 	uint32_t w = 0, h = 0;
 };
 
