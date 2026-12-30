@@ -40,5 +40,6 @@ void obs_module_unload(void)
 {
 	vector::editor_unload();
 	vector::pool::stop();
+	vector::Texture::free_effect();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

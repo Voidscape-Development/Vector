@@ -14,6 +14,7 @@ extern "C" {
 
 #include <atomic>
 #include <map>
+#include <utility>
 
 namespace vector {
 
@@ -170,6 +171,7 @@ struct ImageSource {
 
 	std::string path;
 	bool loop = true, unload_hidden = false, restart_on_activate = false;
+	float transition = 0; // seconds to crossfade when the file changes on disk
 	size_t budget = 256ull << 20;
 
 	// graphics-thread playback state
@@ -181,7 +183,7 @@ struct ImageSource {
 
 	explicit ImageSource(obs_source_t *s) : source(s) {}
 
-	void load()
+	void load(float fade = 0)
 	{
 		uint64_t gen;
 		{
@@ -199,7 +201,7 @@ struct ImageSource {
 			tex->clear();
 			return;
 		}
-		serial->post([st = st, tex = tex, path = path, gen, budget = budget] {
+		serial->post([st = st, tex = tex, path = path, gen, budget = budget, fade]() mutable {
 			struct stat stats = {};
 			os_stat(path.c_str(), &stats);
 			std::string key =
@@ -231,7 +233,7 @@ struct ImageSource {
 					if (img->frames.size() == 1) { // show the first frame as soon as it exists
 						std::lock_guard lock(st->mutex);
 						if (gen == st->gen)
-							tex->set(img->frames[0].frame);
+							tex->set(img->frames[0].frame, std::exchange(fade, 0.f));
 					}
 				}
 				if (fits) {
@@ -248,7 +250,7 @@ struct ImageSource {
 			if (hit) {
 				st->image = hit;
 				if (!hit->frames.empty())
-					tex->set(hit->frames[0].frame);
+					tex->set(hit->frames[0].frame, fade);
 			} else {
 				st->streaming = true;
 				st->queue.assign(std::make_move_iterator(img->frames.begin()),
@@ -280,14 +282,19 @@ struct ImageSource {
 
 	void update(obs_data_t *s)
 	{
-		path = obs_data_get_string(s, "file");
+		std::string file = obs_data_get_string(s, "file");
+		time_t mt = file_mtime(file);
+		// Same file, new contents: this update came from the on-disk change check.
+		float fade = file == path && mt != mtime ? transition : 0;
+		path = std::move(file);
+		mtime = mt;
+		transition = float(obs_data_get_int(s, "transition_ms")) / 1000.f;
 		loop = obs_data_get_bool(s, "loop");
 		unload_hidden = obs_data_get_bool(s, "unload");
 		restart_on_activate = obs_data_get_bool(s, "restart_on_activate");
 		budget = size_t(obs_data_get_int(s, "cache_mb")) << 20;
-		mtime = file_mtime(path);
 		if (!unload_hidden || shown)
-			load();
+			load(fade);
 		else
 			loaded = false;
 	}
@@ -392,6 +399,9 @@ void register_image_source()
 		obs_properties_add_bool(p, "loop", obs_module_text("Loop"));
 		obs_properties_add_bool(p, "unload", obs_module_text("UnloadWhenHidden"));
 		obs_properties_add_bool(p, "restart_on_activate", obs_module_text("RestartOnActivate"));
+		auto *tr = obs_properties_add_int(p, "transition_ms", obs_module_text("Transition"), 0, 10000, 50);
+		obs_property_int_set_suffix(tr, " ms");
+		obs_property_set_long_description(tr, obs_module_text("Transition.Description"));
 		auto *mb = obs_properties_add_int(p, "cache_mb", obs_module_text("CacheLimit"), 16, 4096, 16);
 		obs_property_int_set_suffix(mb, " MB");
 		obs_property_set_long_description(mb, obs_module_text("CacheLimit.Description"));

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace vector {
 
@@ -94,22 +95,56 @@ void Serial::run()
 	}
 }
 
+// Blends two premultiplied textures; the outgoing one is stretched to the incoming one's size.
+static gs_effect_t *fade_effect = nullptr;
+static const char *fade_effect_src = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d prev;
+uniform float t;
+sampler_state samp { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertData VS(VertData v)
+{
+	VertData o;
+	o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+	o.uv = v.uv;
+	return o;
+}
+float4 PS(VertData v) : TARGET
+{
+	return lerp(prev.Sample(samp, v.uv), image.Sample(samp, v.uv), t);
+}
+technique Draw { pass { vertex_shader = VS(v); pixel_shader = PS(v); } }
+)";
+
+void Texture::free_effect()
+{
+	obs_enter_graphics();
+	gs_effect_destroy(fade_effect);
+	fade_effect = nullptr;
+	obs_leave_graphics();
+}
+
 Texture::~Texture()
 {
-	if (tex) {
+	if (tex || prev) {
 		obs_enter_graphics();
 		gs_texture_destroy(tex);
+		gs_texture_destroy(prev);
 		obs_leave_graphics();
 	}
 }
 
-void Texture::set(FramePtr frame)
+void Texture::set(FramePtr frame, float fade_seconds)
 {
 	std::lock_guard lock(mutex);
 	fw = frame ? frame->width : 0;
 	fh = frame ? frame->height : 0;
 	pending = std::move(frame);
 	drop = false;
+	if (fade_seconds > 0)
+		fade = fade_seconds;
 }
 
 void Texture::clear()
@@ -117,6 +152,7 @@ void Texture::clear()
 	std::lock_guard lock(mutex);
 	pending.reset();
 	drop = true;
+	fade = 0;
 	fw = fh = 0;
 }
 
@@ -129,16 +165,26 @@ bool Texture::empty()
 void Texture::draw(float cx, float cy)
 {
 	FramePtr frame;
+	float fade_len = 0;
 	{
 		std::lock_guard lock(mutex);
 		frame = std::move(pending);
-		if (drop && tex) {
+		if (drop) {
 			gs_texture_destroy(tex);
-			tex = nullptr;
+			gs_texture_destroy(prev);
+			tex = prev = nullptr;
 		}
 		drop = false;
+		if (frame)
+			fade_len = std::exchange(fade, 0.f);
 	}
 	if (frame && frame->width && frame->height) {
+		if (fade_len > 0 && tex) { // keep the outgoing image and start blending from it
+			gs_texture_destroy(prev);
+			prev = std::exchange(tex, nullptr);
+			fade_start = os_gettime_ns();
+			fade_ns = uint64_t(fade_len * 1e9);
+		}
 		if (!tex || w != frame->width || h != frame->height) {
 			gs_texture_destroy(tex);
 			const uint8_t *data = frame->pixels.data();
@@ -153,6 +199,19 @@ void Texture::draw(float cx, float cy)
 		return;
 
 	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	if (prev) {
+		float t = float(os_gettime_ns() - fade_start) / float(fade_ns);
+		if (!fade_effect)
+			fade_effect = gs_effect_create(fade_effect_src, "vector_crossfade", nullptr);
+		if (t >= 1 || !fade_effect) {
+			gs_texture_destroy(prev);
+			prev = nullptr;
+		} else {
+			effect = fade_effect;
+			gs_effect_set_texture(gs_effect_get_param_by_name(effect, "prev"), prev);
+			gs_effect_set_float(gs_effect_get_param_by_name(effect, "t"), t * t * (3 - 2 * t));
+		}
+	}
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), tex);

@@ -8,7 +8,7 @@ uploads finished frames.
 
 | Source | What it does |
 |---|---|
-| **Image (Vector Async)** | A drop-in replacement for the image source. It handles PNG, JPEG, BMP, TGA, PSD, and anything else FFmpeg decodes, plus animated **GIF, APNG and WebP**. Animations under the memory limit are fully cached, and sources showing the same file share one decode. Larger animations stream from disk with a small decode-ahead queue. The file reloads on change, can unload when hidden, and can restart when the source becomes active. |
+| **Image (Vector Async)** | A drop-in replacement for the image source. It handles PNG, JPEG, BMP, TGA, PSD, and anything else FFmpeg decodes, plus animated **GIF, APNG and WebP**. Animations under the memory limit are fully cached, and sources showing the same file share one decode. Larger animations stream from disk with a small decode-ahead queue. The file reloads on change (optionally crossfading from the old image to the new one), can unload when hidden, and can restart when the source becomes active. |
 | **SVG (Vector)** | Renders an SVG file or inline markup with [lunasvg](https://github.com/sammycage/lunasvg), and plays SMIL and CSS animations (details below). It supports media controls and hotkeys (play/pause, restart, stop, seek) and has a frame rate cap and speed control. |
 | **Text (Vector SVG)** | Vector text with any system font. Fill can be a solid color, linear gradient or radial gradient, with an optional outline, alignment and line spacing. |
 | **Shape (Vector)** | Rectangle (rounded), ellipse, polygon, star and line shapes, with gradient fills and strokes. |
